@@ -1,0 +1,20 @@
+# R / RStudio
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.DS_Store
+.claude/
+Rplots.pdf
+
+/.quarto/
+**/*.quarto_ipynb
+index_files/
+index_cache/
+
+data/
+*.csv
+demographics*
+
+*.docx
+*.pdf

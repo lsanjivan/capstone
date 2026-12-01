@@ -1,0 +1,681 @@
+---
+title: "Do People Remember Real Objects Better Than Pictures?"
+subtitle: "Free recall of everyday objects seen as real objects or as matched pictures, analysed with logistic mixed-effects models"
+author: "Sanjivan Loganathan"
+date: today
+bibliography: references.bib
+csl: apa.csl
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+
+library(tidyverse)    # readr, dplyr, tidyr, stringr, ggplot2
+library(lme4)         # glmer(): logistic mixed-effects models
+library(broom.mixed)  # tidy() for the fitted models
+library(performance)  # convergence check
+library(DHARMa)       # simulated residuals for the diagnostics
+library(ggeffects)    # model-estimated probabilities
+library(patchwork)    # puts two plots side by side
+library(gt)           # formatted tables
+
+# the colours of my recall figures: pictures blue, real objects orange
+format_colours <- c(Picture = "#2a78d6", Real = "#eb6834")
+```
+
+# Introduction
+
+On any given day, the average person encounters hundreds of different everyday objects and must remember a remarkable number of them. How does the human brain remember all the objects we interact with? Much of the research on this question has not actually been about everyday objects, but *pictures* of objects. These are usually small images on a screen that are viewed in unnatural laboratory tasks, often since images are far easier to work with than real (tangible) objects [@snow2021]. This approach misses important factors that affect object memory in real life.
+
+Recent research has shown that people remember real objects better than matched pictures of the same objects, an effect known as the *real object memory advantage* [@snow2014; @snow2023]. The interesting question is why. Most notably, real objects provide opportunities for action, but images do not [@snow2021]. As often said simply in my lab, you cannot pound a nail with a picture of a hammer. Real objects within graspable distance are recalled better than pictures [@snow2014; @snow2023], grab more attention [@gomez2018], and engage different brain regions than pictures do [@fairchild2025]. Actability appears to be essential: moving a real object beyond reach or behind a transparent barrier eliminates these advantages [@gomez2018; @snow2023]. Real objects could also be more memorable because they are valued as more relevant to an agent in an environment and can engage multiple senses.
+
+Why does this matter? Cognition evolved in a world dominated by objects, not pictures of objects. Yet research has focused on memory for pictures and has treated them as equivalent to objects. If memory for real objects differs from memory for pictures, then an overreliance on pictures may underestimate effect sizes and give an incomplete account of how memory works outside the laboratory [@snow2021]. Asking what changes when we use real objects is a way of asking whether we have been missing half the picture: how perception and memory are intertwined with action.
+
+My MSc project in the Culham Lab investigates the neural mechanisms behind the real object memory advantage, using an apparatus that presents tangible objects and matched pictures with precise experimental timing. This is a pilot to a fMRI study. Before investing large amounts of time and resources in a costly fMRI study to investigate *why* real objects are remembered better, I must first establish that the advantage appears my paradigm that uses a novel real object and matched picture stimulus set. I must further estimate how large it is. The research question for this pilot project is therefore:
+
+> **In free recall, do people remember everyday objects better when they were studied them as real objects than pictures?**
+
+The outcome is whether each object a participant studied was later remembered or forgotten (binary: recalled (yes/no)), and the predictor is the format it was studied in (real object or picture). Every participant studied both formats, and across participants every object was studied in both formats, so format is compared both within participants and within objects. However, counterbalancing was such that no participant saw an object in both formats (other than due to experimenter error). Following the earlier findings, I expected the odds of recall to be higher for real objects than for pictures.
+
+Two sources of variability must be handled for this comparison to be trustworthy. Participants differ in how well they can remember objects, and objects differ in how memorable they are. A sub-field of memory research has been dedicated to understanding why certain images are robustly remembered better than others [@bainbridge2025]. One method of dealing with these sources of variability is to average participants' free recall data into proportion recalled in each format of presentation. In a sample of 35 participants, this would give us 35 proportions for real objects and 35 for pictures, that we could then use to run a repeated-measures ANOVA. While differences in object memorability would average out due to careful counterbalancing and participant variability is subtracted out of the error term, doing so would: result in a loss of statistical power due to the aggregation of thousands of trials, result in inaccurate estimates, and lack the control in parameters that complex models afford. I therefore analyse recall with logistic mixed-effects models with crossed random effects for participants and objects, and compare models that differ in which sources of variability they include.
+
+# Methods
+
+## Data source and permissions
+
+All participants gave informed consent, and the study was approved by the institutional research ethics board. The participant-level data files are not public. They are kept out of the GitHub repository, which contains all of the code needed to reproduce this report from those files. The unit of observation is one **encoding trial**: one object studied by one participant in one format.
+
+The analysis reads three files: the event files specifying what object was presented at a given time (every row of every participant's encoding log), the coded free-recall responses, and the stimulus list that links object names to object numbers.
+
+```{r}
+#| label: import
+
+# Object name <-> number (StimuliList.csv: "Location Picture" is the object
+# number). Names are matched ignoring case and spacing
+stimuli <- read_csv(
+  "data/StimuliList.csv",
+  col_select = c(object = `Object name`, object_number = `Location Picture`),
+  col_types  = cols(`Location Picture` = col_integer(), .default = col_character())) |>
+  mutate(object = str_squish(object),
+         key    = str_to_lower(object))
+
+# Encode rows: every row of every participant's encoding log (the stimulus
+# trials and the blank periods between them)
+encode_rows <- read_csv("data/encode_rows.csv",
+                        col_types = cols(.default = col_character())) |>
+  mutate(across(c(subNr, runNr, Trial, StimulusNotShown), as.integer),
+         OnsetActual = as.double(OnsetActual))        # NA = never shown (run crashed)
+
+# Free recall: one row per written response, with the object number it was
+# coded to (NA = no matching object). Only the participant and the object
+# number are needed, so only those two columns are read
+recall_data <- read_csv("data/free_recall_data.csv",
+                        col_select = c(subNr, object_number),
+                        col_types  = cols(.default = col_integer()))
+```
+
+## Participants
+
+Thirty-five people took part (24 women, 11 men; age *M* = 19.2 years, *SD* = 1.9, range 17–26). Thirty-four were right-handed and one was ambidextrous. Twenty-six had spoken English all their lives, and the other nine had spoken it for at least six years. Participants identified as White (15), Chinese (8), South Asian (3), Black (2), Arab (1) or Korean (1); four selected more than one category and one preferred not to answer. 
+
+## Stimuli and apparatus
+
+The stimuli were `r nrow(stimuli)` everyday objects on varying levels of familiarity (ranging from a toothbrush to a trophy). The stimuli were normed during an earlier phase of the study. Each were both available as a real object and as a life-size, colour-calibrated printed picture of that object. Stimuli were presented with precise experimental timing on a custom turntable that alternates between the stimulus on one side and a blank panel on the other, so that the experimenter could swap stimuli out of the participant's view. 
+
+## Procedure
+
+Each participant studied 90 objects in three encoding runs of 30: 45 as real objects and 45 as pictures, intermixed within each run, with the instruction to memorize as many as possible. Each object was shown for 3s and followed by an 8s interstimulus interval, and each run began and ended with 16 s of the blank panel (fMRI baselines in future phases). Which objects a participant studied, and in which format, varied across participants, so every object was studied as a real object by some participants and as a picture by others. On some trials the experimenter presented a spare object in place of the planned one, and when the original stimulus could not be presented properly, the experimenter could flag these trials on the experimental computer. The experimenter could also indicate if a particular trial was missed due to the tight timing of the 8s switching window. After the three runs, participants wrote down the names of as many of the objects as they could remember (free recall).
+
+## Measures
+
+From the three raw data files above, we create the following measures:
+
+- **Recalled (outcome).** For each encoding trial, 1 if the participant named the object anywhere in their written recall and 0 otherwise. Each written response was coded to an object number in the stimulus list; responses with no plausible match were left uncoded, and responses clearly naming objects the participant had not studied count as intrusions, not recall.
+- **Format (predictor).** Whether the object was studied as a real object or as a picture. Picture is the reference level, so the format coefficient compares real objects with pictures.
+- **Participant and object (grouping factors).** Every trial belongs to one participant and one object, and participants and objects are fully crossed: each participant studied many objects, and each object was studied by many participants.
+
+## Data preparation
+
+
+```{r}
+#| label: wrangle-encoding
+
+# a trial flagged as not shown that also used a spare is ambiguous: must be
+# fixed by me manually
+both_flags <- encode_rows |> filter(StimulusNotShown > 0, !is.na(SpareUsed))
+if (nrow(both_flags) > 0) {
+  stop("Check 1 failed, both flags, inspect: ",
+       str_c("sub-", both_flags$subNr, " run ", both_flags$runNr, " trial ",
+             both_flags$Trial, collapse = ", "))
+}
+
+# Object 110 was mislabeled and corrected part way through the experiment
+renamed <- c("wooden house" = "wooden spoon")
+
+# 1. drop the ITIs from event file to have one row per planned stimulus trial
+stim_trials <- encode_rows |> filter(Format != "NULL")
+
+master_encoding <- stim_trials |>
+  # 2. Spare handling: shown in SpareFormat if cell is filled,
+  #    otherwise in the planned format
+  mutate(object = str_squish(coalesce(SpareUsed, StimName)),
+         Format = coalesce(SpareFormat, Format)) |>
+  # 3. Drop missed trials: variable StimulusNotShown counts presses,
+  #    so count > 0, or NA because the run crashed
+  filter(!(StimulusNotShown > 0 | is.na(OnsetActual))) |>
+  # 4. object numbers from the stimulus list, matched ignoring case and
+  #    spacing; the list's spelling is kept
+  mutate(object = coalesce(unname(renamed[str_to_lower(object)]), object),
+         key    = str_to_lower(object)) |>
+  left_join(stimuli |> select(key, object_number, list_name = object), by = "key") |>
+  mutate(object = coalesce(list_name, object)) |>
+  select(subNr, runNr, trial = Trial, format = Format, object, object_number) |>
+  arrange(subNr, runNr, trial)
+
+#if anything was unmatched, flag it for review
+unmatched <- master_encoding |> filter(is.na(object_number)) |> distinct(object)
+if (nrow(unmatched) > 0) {
+  stop("Objects not in StimuliList.csv: ", str_c(unmatched$object, collapse = ", "),
+       )
+}
+
+# 5. an object studied twice by the same participant due to experimenter error
+#    must be dropped
+seen_twice <- master_encoding |>
+  count(subNr, object) |>
+  filter(n > 1)
+
+master_encoding <- master_encoding |>
+  anti_join(seen_twice, by = c("subNr", "object"))
+```
+
+```{r}
+#| label: wrangle-recall
+
+# 6. recalled = 1 if the participant named the object in free recall (naming
+#    it twice still counts once). A participant with no free-recall rows gets
+#    NA, not 0
+master_encoding <- master_encoding |>
+  left_join(recall_data |> distinct(subNr, object_number) |> mutate(recalled = 1L),
+            by = c("subNr", "object_number")) |>
+  mutate(recalled = if_else(subNr %in% recall_data$subNr,
+                            coalesce(recalled, 0L), NA_integer_))
+
+# the analysis data: remove NAs, set picture as the reference format
+recall_trials <- master_encoding |>
+  filter(!is.na(recalled)) |>
+  mutate(format = factor(format, levels = c("Picture", "Real")),
+         subNr  = factor(subNr),
+         object = factor(object))
+```
+
+```{r}
+#| label: preparation-counts
+
+n_planned   <- nrow(stim_trials)                       # planned stimulus trials
+n_crashed   <- sum(is.na(stim_trials$OnsetActual))     # not shown: after a run crashed
+n_spares    <- sum(!is.na(stim_trials$SpareUsed))      # a spare was shown instead
+n_twice     <- sum(seen_twice$n)                       # removed: object studied twice
+n_no_recall <- sum(is.na(master_encoding$recalled))    # trials without a recall score
+
+# removed because the stimulus was not shown
+n_not_shown <- sum(stim_trials$StimulusNotShown > 0 | is.na(stim_trials$OnsetActual))
+
+n_trials    <- nrow(recall_trials)                     # analysed trials
+n_sub       <- n_distinct(recall_trials$subNr)         # participants
+n_obj       <- n_distinct(recall_trials$object)        # objects
+
+trials_per_sub <- count(recall_trials, subNr)$n            # trials per participant
+per_object_fmt <- count(recall_trials, object, format)$n   # participants per object and format
+
+# the written free-recall responses
+n_responses <- nrow(recall_data)
+n_uncoded   <- sum(is.na(recall_data$object_number))       # matched no object
+```
+
+Of the `r n_planned` planned encoding trials, `r n_not_shown` (`r round(100 * n_not_shown / n_planned, 1)`%) were removed because the stimulus was not shown: the experimenter flagged them, or they came after a crash ended the run early (`r n_crashed` trials in two runs). On `r n_spares` of the remaining trials a spare object replaced the planned one, these trials are scored for the spare. One participant studied one object twice, once in each format, because a spare duplicated a later planned picture. Their recall of that object cannot be credited to either format, so that trials was excluded. This leaves `r n_trials` trials from `r n_sub` participants on `r n_obj` objects (@tbl-sample).
+
+```{r}
+#| label: tbl-sample
+#| tbl-cap: "Sample and data preparation."
+
+sample_table <- tibble(
+  Characteristic = c("Participants",
+                     "Objects",
+                     "Planned encoding trials (90 per participant)",
+                     "Trials removed: stimulus not shown",
+                     "Trials removed: object studied in both formats",
+                     "Trials with a spare object in place of the planned one",
+                     "Analysed trials: pictures",
+                     "Analysed trials: real objects",
+                     "Analysed trials per participant (median)",
+                     "Participants per object and format (median)",
+                     "Written free-recall responses",
+                     "Responses that matched no object"),
+  Value = c(n_sub,
+            n_obj,
+            n_planned,
+            n_not_shown,
+            n_twice,
+            n_spares,
+            sum(recall_trials$format == "Picture"),
+            sum(recall_trials$format == "Real"),
+            median(trials_per_sub),
+            median(per_object_fmt),
+            n_responses,
+            n_uncoded))
+
+sample_table |>
+  gt()
+```
+
+**Missing data.** No outcome values are missing: every participant completed the free-recall task, so every analysed trial has a recall score (trials without one: `r n_no_recall`). The removed trials are not missing outcomes, they are objects that were never properly studied, or that one participant studied in both formats, so they are removed rather than imputed. Because they reflect problems with the apparatus, not the participant's memory, removing them should not bias the format comparison. The `r n_uncoded` written responses that matched no object cannot be credited to any trial, so recall may be slightly underestimated.
+
+## Analytic strategy
+
+**Model.** Recall is a binary outcome with repeated observations from crossed participants and objects, so I use logistic mixed-effects models (binomial family, logit link). For participant $i$ and object $j$, the most complex candidate model is
+
+$$
+\operatorname{logit} P(\text{recalled}_{ij} = 1) = \beta_0 + \beta_1\,\text{Real}_{ij} + u_{0i} + u_{1i}\,\text{Real}_{ij} + w_{j},
+$$
+
+where $\text{Real}_{ij}$ is 1 for a real object and 0 for a picture, $\beta_1$ is the format effect on the log-odds scale, $(u_{0i}, u_{1i})$ are participant $i$'s deviations in overall recall and in the size of their format effect, and $w_j$ is object $j$'s deviation in memorability (normal). The models are fitted by maximum likelihood (Laplace approximation) with `glmer()` from lme4 [@lme42015].
+
+**Candidate models.** All three models have the same fixed effect, format; they differ only in their random effects (in which sources of variability the uncertainty about the format effect is measured against).
+
+| Model | Formula | Purpose |
+|:--|:--|:--|
+| m1 | `recalled ~ format + (1 | subNr)` | Participants differ in how much they recall overall |
+| m2 | `recalled ~ format + (1 | subNr) + (1 | object)` | Objects also differ in how memorable they are |
+| m3 | `recalled ~ format + (1 + format | subNr) + (1 | object)` | Participants also differ in the size of their format effect |
+
+: Candidate models. {#tbl-candidates}
+
+m1 treats the objects as interchangeable. m2 adds random intercepts for objects, because the objects are a sample of everyday objects that differ in memorability [@bainbridge2025]. m3 adds a random slope for format by participant, because format varies within participants and the real object advantage may be larger for some people than others; omitting such a slope when it exists can make the test of the fixed effect too liberal.
+
+**Comparison and selection.** The models are nested, so I compare them with likelihood-ratio tests, AIC and BIC. If the tests and both information criteria agree that a variance component is not supported, I keep the simpler model, which protects power without inflating the Type I error rate. To check that the conclusion about format does not depend on this choice, I compare the format estimate across the three models.
+
+**Diagnostics.** For the selected model I check convergence and singularity, separation and the number of events per parameter. I check the residuals with DHARMa [@R-DHARMa] at the trial level and summed within each participant and each object. Finally, I check that the estimated participant and object effects are approximately normal, as the model assumes.
+
+**Parameter tests.** I test the format effect with a Wald *z* test and report it on three scales: log-odds, odds ratio and the model-estimated probability of recall for a typical participant and object (random effects at zero), computed with ggeffects [@ggeffects2018]. Confidence intervals for fixed effects are Wald intervals.
+
+**Software.** All analyses were run in R [@R-base] with the tidyverse [@tidyverse2019], lme4 [@lme42015], broom.mixed [@R-broom.mixed], performance [@performance2021], DHARMa [@R-DHARMa], ggeffects [@ggeffects2018], patchwork [@R-patchwork] and gt [@R-gt], and the report was generated with Quarto and knitr [@R-knitr].
+
+# Results
+
+## Descriptive statistics
+
+```{r}
+#| label: descriptives
+
+# each participant's proportion recalled in each format
+recall_by_sub <- recall_trials |>
+  group_by(subNr, format) |>
+  summarise(prop_recalled = mean(recalled), .groups = "drop")
+
+# each object's proportion recalled in each format: the share of the
+# participants who studied it in that format who recalled it
+recall_by_obj <- recall_trials |>
+  group_by(object, format) |>
+  summarise(prop_recalled = mean(recalled), .groups = "drop")
+
+# n, mean, SD and range of those proportions in each format
+desc_sub <- recall_by_sub |>
+  group_by(format) |>
+  summarise(n = n(), mean = mean(prop_recalled), sd = sd(prop_recalled),
+            min = min(prop_recalled), max = max(prop_recalled))
+
+desc_obj <- recall_by_obj |>
+  group_by(format) |>
+  summarise(n = n(), mean = mean(prop_recalled), sd = sd(prop_recalled),
+            min = min(prop_recalled), max = max(prop_recalled))
+
+# for the text: one row per participant (or object), one column per format
+sub_wide <- recall_by_sub |>
+  pivot_wider(names_from = format, values_from = prop_recalled)
+obj_wide <- recall_by_obj |>
+  pivot_wider(names_from = format, values_from = prop_recalled)
+
+# each object's recall across both formats, most recalled first
+object_overall <- recall_trials |>
+  group_by(object) |>
+  summarise(prop_recalled = mean(recalled)) |>
+  arrange(desc(prop_recalled))
+```
+
+```{r}
+#| label: tbl-descriptives
+#| tbl-cap: "Proportion of studied objects recalled, by format. Participants: each participant's proportion recalled in each format. Objects: for each object, the proportion of the participants who studied it in that format who recalled it."
+
+bind_rows(Participants = desc_sub, Objects = desc_obj, .id = "level") |>
+  gt(groupname_col = "level") |>
+  cols_label(format = "Format", n = "n", mean = "M", sd = "SD", min = "Min", max = "Max") |>
+  fmt_number(columns = c(mean, sd, min, max), decimals = 2)
+```
+
+Participants recalled `r round(100 * mean(recall_trials$recalled), 1)`% of the objects they studied (@tbl-descriptives). On average they recalled `r round(100 * mean(sub_wide$Picture), 1)`% of the pictures and `r round(100 * mean(sub_wide$Real), 1)`% of the real objects, a difference of `r round(100 * mean(sub_wide$Real - sub_wide$Picture), 1)` percentage points. The difference was positive for `r sum(sub_wide$Real > sub_wide$Picture)` of the `r n_sub` participants (@fig-descriptives A), but participants varied in how much they recalled overall, from `r round(100 * min(recall_by_sub$prop_recalled))`% to `r round(100 * max(recall_by_sub$prop_recalled))`% of the objects in a format.
+
+Objects varied even more. Across both formats, recall ranged from `r round(100 * min(object_overall$prop_recalled))`% of the participants who studied an object (`r str_to_lower(object_overall$object[n_obj])`) to `r round(100 * max(object_overall$prop_recalled))`% (`r str_to_lower(object_overall$object[1])`), and the object-level standard deviations in @tbl-descriptives are larger than the participant-level ones. Of the `r n_obj` objects, `r sum(obj_wide$Real > obj_wide$Picture)` were recalled by a larger share of participants when studied as real objects (@fig-descriptives B), but each object-level proportion rests on only `r min(per_object_fmt)` to `r max(per_object_fmt)` participants, so these proportions are noisy. Both patterns show why the models need to account for participants and objects.
+
+```{r}
+#| label: fig-descriptives
+#| fig-cap: "Recall by format. (A) Each grey line is one participant's proportion recalled for pictures and for real objects; the coloured points and bars show the mean ± 1 SE. (B) Each point is one object: the proportion of participants who recalled it when it was studied as a picture (x) and as a real object (y). Points above the dashed line were recalled more often as real objects."
+#| fig-width: 9
+#| fig-height: 4.5
+
+# mean and standard error of the participants' proportions in each format
+sub_means <- desc_sub |>
+  mutate(se = sd / sqrt(n))
+
+# A: participants
+fig_participants <- ggplot(recall_by_sub, aes(x = format, y = prop_recalled)) +
+  geom_line(aes(group = subNr), colour = "grey80") +
+  geom_point(colour = "grey70") +
+  geom_errorbar(data = sub_means,
+                aes(y = mean, ymin = mean - se, ymax = mean + se, colour = format),
+                width = 0.1, linewidth = 0.8) +
+  geom_point(data = sub_means, aes(y = mean, colour = format), size = 3.5) +
+  scale_colour_manual(values = format_colours) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(title = "A. Participants", x = NULL, y = "Proportion recalled") +
+  theme_classic() +
+  theme(legend.position = "none")
+
+# B: objects
+fig_objects <- ggplot(obj_wide, aes(x = Picture, y = Real)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey60") +
+  geom_point(alpha = 0.6) +
+  scale_x_continuous(labels = scales::percent, limits = c(0, 1)) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  coord_equal() +
+  labs(title = "B. Objects",
+       x = "Recalled when studied as a picture (%)",
+       y = "Recalled when studied as a real object (%)") +
+  theme_classic()
+
+fig_participants + fig_objects
+```
+
+## Model comparison and selection
+
+```{r}
+#| label: fit-models
+
+m1 <- glmer(recalled ~ format + (1 | subNr),
+            data = recall_trials, family = binomial(link = "logit"))
+m2 <- glmer(recalled ~ format + (1 | subNr) + (1 | object),
+            data = recall_trials, family = binomial(link = "logit"))
+m3 <- glmer(recalled ~ format + (1 + format | subNr) + (1 | object),
+            data = recall_trials, family = binomial(link = "logit"))
+```
+
+```{r}
+#| label: compare-models
+
+# nested likelihood-ratio tests: each model against the one before it
+tests <- anova(m1, m2, m3)
+
+# one row per model: its random effects, fit statistics and nested test
+comparison_table <- tibble(
+  Model    = c("m1", "m2", "m3"),
+  Random   = c("(1 | subNr)",
+               "(1 | subNr) + (1 | object)",
+               "(1 + format | subNr) + (1 | object)"),
+  npar     = tests$npar,
+  AIC      = tests$AIC,
+  BIC      = tests$BIC,
+  logLik   = tests$logLik,
+  deviance = tests$deviance,
+  Chisq    = tests$Chisq,
+  df       = tests$Df,
+  p        = tests$`Pr(>Chisq)`)
+
+# the format effect (log-odds) in each model
+format_m1 <- broom.mixed::tidy(m1, effects = "fixed") |> filter(term == "formatReal")
+format_m2 <- broom.mixed::tidy(m2, effects = "fixed") |> filter(term == "formatReal")
+format_m3 <- broom.mixed::tidy(m3, effects = "fixed") |> filter(term == "formatReal")
+
+# m3's random slope: the SD of the participants' format effects
+m3_slope_sd <- broom.mixed::tidy(m3, effects = "ran_pars") |>
+  filter(term == "sd__formatReal")
+```
+
+```{r}
+#| label: tbl-comparison
+#| tbl-cap: "Comparison of the candidate models. Each nested test compares a model with the one above it."
+
+comparison_table |>
+  gt() |>
+  cols_label(Model = "Model", Random = "Random effects", npar = "Parameters",
+             AIC = "AIC", BIC = "BIC", logLik = "Log-likelihood", deviance = "Deviance",
+             Chisq = "Nested χ²", df = "Nested df", p = "Nested p") |>
+  fmt_number(columns = c(AIC, BIC, logLik, deviance, Chisq), decimals = 2) |>
+  fmt(columns = p,
+      fns = function(x) ifelse(is.na(x), "—", ifelse(x < .001, "< .001", sprintf("%.3f", x)))) |>
+  sub_missing(columns = c(Chisq, df), missing_text = "—")
+```
+
+**Objects differ in memorability.** Adding random intercepts for objects improved fit enormously, χ²(`r comparison_table$df[2]`) = `r round(comparison_table$Chisq[2], 2)`, *p* < .001, and lowered AIC by `r round(comparison_table$AIC[1] - comparison_table$AIC[2], 1)` and BIC by `r round(comparison_table$BIC[1] - comparison_table$BIC[2], 1)` (@tbl-comparison). m1, which treats the objects as interchangeable, misfits the data badly.
+
+**Participants do not detectably differ in their format effect.** Adding a random slope for format by participant did not improve fit, χ²(`r comparison_table$df[3]`) = `r round(comparison_table$Chisq[3], 2)`, *p* = `r round(comparison_table$p[3], 3)`. AIC rose by `r round(comparison_table$AIC[3] - comparison_table$AIC[2], 1)` and BIC by `r round(comparison_table$BIC[3] - comparison_table$BIC[2], 1)`, so the two extra parameters (the slope's standard deviation and its correlation with the intercept) cost more than they explain. The estimated standard deviation of the participants' format effects was small (`r round(m3_slope_sd$estimate, 2)` on the log-odds scale, against an average format effect of `r round(format_m3$estimate, 2)`), `r if (isSingular(m3)) "and m3's fit was singular" else "although m3's fit was not singular"`.
+
+These likelihood-ratio tests are about variances, which cannot be negative, so their *p*-values are conservative (too large). This cannot change either conclusion, because the first test is far below .05 and the second far above it.
+
+**AIC, BIC and the likelihood-ratio tests agree.** m2 has both the lowest AIC (`r round(comparison_table$AIC[2], 2)`) and the lowest BIC (`r round(comparison_table$BIC[2], 2)`). The criteria could have disagreed for a variance component with a small but reliable improvement, which the likelihood-ratio test would accept but BIC's larger penalty (ln *n* = `r round(log(n_trials), 2)` per parameter, against 2 for AIC) would not. Here neither improvement is borderline.
+
+**The conclusion about format does not depend on the choice.** The format estimate was `r round(format_m1$estimate, 3)` (*SE* = `r round(format_m1$std.error, 3)`) in m1, `r round(format_m2$estimate, 3)` (*SE* = `r round(format_m2$std.error, 3)`) in m2 and `r round(format_m3$estimate, 3)` (*SE* = `r round(format_m3$std.error, 3)`) in m3. Ignoring the objects (m1) shrinks the estimate slightly, as expected for a logistic model that leaves out a source of variance; adding the participant slope (m3) changes almost nothing, and its standard error is barely larger.
+
+```{r}
+#| label: select-model
+
+# m2: the most complex model that significantly improves on the one before it,
+# with the lowest AIC and BIC
+selected_model <- m2
+```
+
+**Selected model.** **m2** is selected, with random intercepts for participants and objects. It is the most complex model that significantly improves on the model before it, it has the lowest AIC and BIC, and the random slope it leaves out is not supported by the data. Furthermore, the random slope has a nearly negligible impact on the variance it explains in the data.
+
+## Diagnostics
+
+```{r}
+#| label: diagnostics-fit
+
+# convergence and singularity 
+convergence_ok <- check_convergence(selected_model)
+singular       <- isSingular(selected_model)
+
+# separation: fitted probabilities of exactly 0 or 1 would be a symptom
+fitted_range <- range(fitted(selected_model))
+
+# events per parameter: recalled and not-recalled trials against the number of
+# estimated parameters (2 fixed effects + 2 random-effect SDs)
+n_events    <- sum(recall_trials$recalled == 1)
+n_nonevents <- sum(recall_trials$recalled == 0)
+n_params    <- comparison_table$npar[2]
+```
+
+**Convergence, singularity and separation.** m2 `r if (convergence_ok) "converged" else "did not converge cleanly"` and is `r if (singular) "singular" else "not singular: both random-effect variances are clearly above zero"`. There are no signs of separation. No participant recalled all or none of the objects in a format (`r round(100 * min(recall_by_sub$prop_recalled))`% to `r round(100 * max(recall_by_sub$prop_recalled))`%), every object was recalled by some but not all of the participants who studied it (`r round(100 * min(object_overall$prop_recalled))`% to `r round(100 * max(object_overall$prop_recalled))`%), and the fitted probabilities range from `r round(fitted_range[1], 3)` to `r round(fitted_range[2], 3)`, never reaching 0 or 1.
+
+**Events per parameter.** There are `r n_events` recalled and `r n_nonevents` non-recalled trials for `r n_params` parameters (two fixed effects and two random-effect standard deviations), about `r round(min(n_events, n_nonevents) / n_params)` events per parameter, far above the rough minimum of 10. Each standard deviation is estimated from `r n_sub` participants or `r n_obj` objects, and every participant contributed at least `r min(trials_per_sub)` trials.
+
+**Linearity and collinearity.** Format is the only predictor and it is binary, so the model reproduces the two format means exactly and linearity on the logit scale cannot be violated; with a single predictor there is no collinearity to check.
+
+```{r}
+#| label: dharma
+
+# residuals simulated from the fitted model (1,000 simulations). set.seed()
+# makes them reproducible, and seed = FALSE tells DHARMa to use that seed
+# instead of its own. The random effects are re-drawn in each simulation
+# ("unconditional"), so the checks compare the data with the model's normal
+# distributions of participant and object effects
+set.seed(9041)
+sim_res <- simulateResiduals(selected_model, n = 1000,
+                             simulateREs = "unconditional", seed = FALSE)
+
+# the same residuals summed within each participant and within each object
+sim_by_subject <- recalculateResiduals(sim_res, group = recall_trials$subNr)
+sim_by_object  <- recalculateResiduals(sim_res, group = recall_trials$object)
+
+# uniformity (KS), dispersion and outlier tests at each level. The outlier
+# tests use the bootstrap, which DHARMa recommends for binary data
+ks_trials           <- testUniformity(sim_res, plot = FALSE)
+dispersion_trials   <- testDispersion(sim_res, plot = FALSE)
+outliers_trials     <- testOutliers(sim_res, type = "bootstrap", plot = FALSE)
+
+ks_subjects         <- testUniformity(sim_by_subject, plot = FALSE)
+dispersion_subjects <- testDispersion(sim_by_subject, plot = FALSE)
+outliers_subjects   <- testOutliers(sim_by_subject, type = "bootstrap", plot = FALSE)
+
+ks_objects          <- testUniformity(sim_by_object, plot = FALSE)
+dispersion_objects  <- testDispersion(sim_by_object, plot = FALSE)
+outliers_objects    <- testOutliers(sim_by_object, type = "bootstrap", plot = FALSE)
+```
+
+```{r}
+#| label: fig-dharma
+#| fig-cap: "Simulated (DHARMa) residuals of the selected model, trial level. Left: quantile–quantile plot of the residuals against the uniform distribution, with the tests for uniformity (KS) and dispersion. Right: residuals by format, the only predictor; the dashed lines at 0.25, 0.5 and 0.75 are where the quartiles should lie."
+#| fig-width: 9
+#| fig-height: 4.5
+
+# the outlier tests are left out of the plots and reported in the text
+par(mfrow = c(1, 2))
+plotQQunif(sim_res, testOutliers = FALSE)
+plotResiduals(sim_res, form = recall_trials$format)
+```
+
+```{r}
+#| label: fig-grouped
+#| fig-cap: "Group-level checks of the selected model. Top: the simulated residuals summed within each participant (left) and each object (right), against the uniform distribution; points near the diagonal mean that participants and objects differ about as much as the model's normal distributions predict. Bottom: the estimated participant (left) and object (right) effects against the normal distribution."
+#| fig-width: 8
+#| fig-height: 8
+
+# the estimated participant and object effects (random intercepts)
+re <- ranef(selected_model)
+
+par(mfrow = c(2, 2))
+plotQQunif(sim_by_subject, testOutliers = FALSE, main = "Residuals by participant")
+plotQQunif(sim_by_object, testOutliers = FALSE, main = "Residuals by object")
+qqnorm(re$subNr[, "(Intercept)"], main = "Participant effects")
+qqline(re$subNr[, "(Intercept)"])
+qqnorm(re$object[, "(Intercept)"], main = "Object effects")
+qqline(re$object[, "(Intercept)"])
+```
+
+**Residuals.** At the trial level, the simulated residuals are close to uniform (@fig-dharma; KS *p* = `r round(ks_trials$p.value, 3)`), their spread matches the simulations (dispersion = `r round(dispersion_trials$statistic, 2)`, *p* = `r round(dispersion_trials$p.value, 3)`), and there are no more outliers than expected (*p* = `r round(outliers_trials$p.value, 3)`). The residuals for pictures and for real objects are distributed alike, so the model does not misfit one format more than the other. Trial-level checks are weak for binary data, which cannot be over- or underdispersed trial by trial, so the more informative checks are at the group level (@fig-grouped, top). Summed within participants and within objects, the residuals are again uniform (KS *p* = `r round(ks_subjects$p.value, 3)` and *p* = `r round(ks_objects$p.value, 3)`) and show no excess spread (dispersion = `r round(dispersion_subjects$statistic, 2)` and `r round(dispersion_objects$statistic, 2)`, *p* = `r round(dispersion_subjects$p.value, 3)` and *p* = `r round(dispersion_objects$p.value, 3)`). Participants and objects therefore differ about as much as the model's normal distributions predict, no more. No participant or object is an outlier, that is, recalled more or less than any of the simulations (*p* = `r round(outliers_subjects$p.value, 3)` and *p* = `r round(outliers_objects$p.value, 3)`).
+
+**Random effects.** The estimated participant and object effects lie close to the normal line, with only small departures at the extremes (@fig-grouped, bottom), so the normality assumption for the random effects is reasonable.
+
+**What the diagnostics mean for the findings.** None of the checks gives a reason to doubt m2, so its standard errors, confidence intervals and *p*-values can be taken at face value. 
+
+## Parameter estimates
+
+```{r}
+#| label: parameters
+
+# fixed effects with Wald 95% CIs, as log-odds and as odds ratios
+fixed_effects <- broom.mixed::tidy(selected_model, effects = "fixed",
+                                   conf.int = TRUE, conf.level = 0.95) |>
+  mutate(odds.ratio   = exp(estimate),
+         or.conf.low  = exp(conf.low),
+         or.conf.high = exp(conf.high))
+
+# random-effect SDs with profile-likelihood 95% CIs
+random_effects <- broom.mixed::tidy(selected_model, effects = "ran_pars",
+                                    conf.int = TRUE, conf.method = "profile")
+
+# one row per parameter, for the text
+int_coef  <- fixed_effects |> filter(term == "(Intercept)")
+real_coef <- fixed_effects |> filter(term == "formatReal")
+sd_sub    <- random_effects |> filter(group == "subNr")
+sd_obj    <- random_effects |> filter(group == "object")
+```
+
+```{r}
+#| label: tbl-fixed
+#| tbl-cap: "Fixed effects of the selected model (m2), on the log-odds scale with Wald 95% CIs and as odds ratios."
+
+fixed_effects |>
+  select(term, estimate, std.error, statistic, p.value, conf.low, conf.high,
+         odds.ratio, or.conf.low, or.conf.high) |>
+  gt() |>
+  cols_label(term = "Predictor", estimate = "Estimate", std.error = "SE",
+             statistic = "z", p.value = "p",
+             conf.low = "95% CI lower", conf.high = "95% CI upper",
+             odds.ratio = "Odds ratio", or.conf.low = "95% CI lower",
+             or.conf.high = "95% CI upper") |>
+  tab_spanner(label = "Log-odds",
+              columns = c(estimate, std.error, statistic, p.value, conf.low, conf.high)) |>
+  tab_spanner(label = "Odds ratio", columns = c(odds.ratio, or.conf.low, or.conf.high)) |>
+  fmt_number(columns = c(estimate, std.error, statistic, conf.low, conf.high,
+                         odds.ratio, or.conf.low, or.conf.high), decimals = 3) |>
+  fmt(columns = p.value,
+      fns = function(x) ifelse(x < .001, "< .001", sprintf("%.3f", x)))
+```
+
+```{r}
+#| label: tbl-random
+#| tbl-cap: "Random effects of the selected model (m2): standard deviations of the participant and object intercepts on the log-odds scale, with profile-likelihood 95% CIs."
+
+random_effects |>
+  mutate(group = case_when(group == "subNr"  ~ "Participants",
+                           group == "object" ~ "Objects")) |>
+  select(group, estimate, conf.low, conf.high) |>
+  gt() |>
+  cols_label(group = "Random intercept", estimate = "SD",
+             conf.low = "95% CI lower", conf.high = "95% CI upper") |>
+  fmt_number(columns = c(estimate, conf.low, conf.high), decimals = 3)
+```
+
+```{r}
+#| label: probabilities
+
+# model-estimated probability of recall in each format, with 95% CIs, for a
+# typical participant and object (random effects at 0)
+pred_format <- ggpredict(selected_model, terms = "format")
+
+prob_pic  <- pred_format |> filter(x == "Picture")
+prob_real <- pred_format |> filter(x == "Real")
+prob_diff <- prob_real$predicted - prob_pic$predicted   # real - picture
+```
+
+**Format.** Holding the participant and the object constant, the **log-odds** of recall were `r round(real_coef$estimate, 3)` higher for real objects than for pictures, 95% CI [`r round(real_coef$conf.low, 3)`, `r round(real_coef$conf.high, 3)`], *z* = `r round(real_coef$statistic, 2)`, *p* = `r round(real_coef$p.value, 3)` (@tbl-fixed). As an **odds ratio**, studying an object as a real object multiplied its odds of being recalled by `r round(real_coef$odds.ratio, 2)`, 95% CI [`r round(real_coef$or.conf.low, 2)`, `r round(real_coef$or.conf.high, 2)`]: about `r round(100 * (real_coef$odds.ratio - 1))`% higher odds. As a **probability**, a typical participant had a `r round(100 * prob_pic$predicted, 1)`% chance of recalling a typical object studied as a picture, 95% CI [`r round(100 * prob_pic$conf.low, 1)`%, `r round(100 * prob_pic$conf.high, 1)`%], and a `r round(100 * prob_real$predicted, 1)`% chance when it was studied as a real object, 95% CI [`r round(100 * prob_real$conf.low, 1)`%, `r round(100 * prob_real$conf.high, 1)`%] (@fig-results). The difference of `r round(100 * prob_diff, 1)` percentage points amounts to about `r round(45 * prob_diff, 1)` more objects recalled out of the 45 studied in each format. 
+
+**Intercept.** The intercept (`r round(int_coef$estimate, 3)`) is the log-odds of recall for a typical object studied as a picture by a typical participant, odds of `r round(int_coef$odds.ratio, 2)` to 1 or a probability of `r round(100 * plogis(int_coef$estimate), 1)`%. It is below zero because fewer than half of the pictures were recalled.
+
+**Random effects.** Objects varied more than participants (@tbl-random). The standard deviation of the object effects was `r round(sd_obj$estimate, 2)` on the log-odds scale, 95% CI [`r round(sd_obj$conf.low, 2)`, `r round(sd_obj$conf.high, 2)`], and that of the participant effects `r round(sd_sub$estimate, 2)` [`r round(sd_sub$conf.low, 2)`, `r round(sd_sub$conf.high, 2)`]. An object one standard deviation more memorable than average had `r round(exp(sd_obj$estimate), 2)` times the odds of being recalled, an effect `r round(sd_obj$estimate / real_coef$estimate, 1)` times as large as the format effect on the log-odds scale. Which object was studied mattered more for whether it was recalled than whether it was studied as a real object or a picture.
+
+**What is held constant.** The format effect compares the same participant and the same object across formats, because both random intercepts are in the model. Since the model has no random slopes, the odds ratio is the same for every participant and object, but the difference in *probability* is not: it is largest for objects and participants near a 50% chance of recall and smaller for very memorable or very forgettable objects.
+
+```{r}
+#| label: performance
+
+# the selected model's row of the comparison table
+performance_table <- comparison_table |>
+  filter(Model == "m2") |>
+  select(Model, AIC, BIC, logLik, deviance)
+```
+
+```{r}
+#| label: tbl-performance
+#| tbl-cap: "Overall performance of the selected model (m2)."
+
+performance_table |>
+  gt() |>
+  cols_label(Model = "Model", AIC = "AIC", BIC = "BIC", logLik = "Log-likelihood",
+             deviance = "Deviance") |>
+  fmt_number(columns = c(AIC, BIC, logLik, deviance), decimals = 2)
+```
+
+**Overall performance.** m2 has AIC = `r round(performance_table$AIC, 2)` and BIC = `r round(performance_table$BIC, 2)` (@tbl-performance), the lowest of the three candidate models.
+
+```{r}
+#| label: fig-results
+#| fig-cap: "Model-estimated probability of recall for a typical participant and object, with 95% CIs, from the selected model (m2)."
+#| fig-width: 4.5
+#| fig-height: 4
+
+ggplot(pred_format, aes(x = x, y = predicted, colour = x)) +
+  geom_pointrange(aes(ymin = conf.low, ymax = conf.high), size = 0.8, linewidth = 0.8) +
+  scale_colour_manual(values = format_colours) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = NULL, y = "Probability of recall") +
+  theme_classic() +
+  theme(legend.position = "none")
+```
+
+## Summary of results
+
+> Free recall of `r n_trials` encoding trials from `r n_sub` participants and `r n_obj` everyday objects was analysed with logistic mixed-effects models (binomial family, logit link). Random intercepts for objects greatly improved fit over a model with participant intercepts only, whereas random format slopes for participants did not, and the model with random intercepts for participants and objects had the lowest AIC and BIC. Its diagnostics showed no violations of the model's assumptions. In this model, objects studied as real objects were more likely to be recalled than objects studied as pictures, OR = `r round(real_coef$odds.ratio, 2)`, 95% CI [`r round(real_coef$or.conf.low, 2)`, `r round(real_coef$or.conf.high, 2)`], *z* = `r round(real_coef$statistic, 2)`, *p* = `r round(real_coef$p.value, 3)`. For a typical participant and object, the probability of recall was `r round(100 * prob_real$predicted, 1)`% for real objects and `r round(100 * prob_pic$predicted, 1)`% for pictures. The format estimate was nearly the same in all three candidate models.
+
+# Discussion
+
+## Principal findings
+
+People remembered real objects better than pictures of the same objects. Across `r n_sub` participants and `r n_obj` everyday objects, studying an object as a real object rather than as a picture raised its odds of being recalled by about `r round(100 * (real_coef$odds.ratio - 1))`%, from a `r round(100 * prob_pic$predicted)`% to a `r round(100 * prob_real$predicted)`% chance for a typical participant and object. The effect is small, about `r round(45 * prob_diff)` more objects out of 45, but it is consistent: `r sum(sub_wide$Real > sub_wide$Picture)` of the `r n_sub` participants recalled more of the real objects than of the pictures, and the estimate was nearly the same in all three models I compared. It is also in line with the earlier studies that motivated this work [@snow2014; @snow2023]: the real object memory advantage appears in free recall in this paradigm.
+
+The model comparison also says something about the data. Objects differed a great deal in how memorable they were, more than participants differed in how much they recalled, and more than the format effect itself: an object one standard deviation more memorable than average had about `r round(exp(sd_obj$estimate), 1)` times the odds of recall, against `r round(real_coef$odds.ratio, 2)` for studying it as a real object. A model that ignores the objects fits far worse and slightly underestimates the format effect. In contrast, there was no evidence that the real object advantage is larger for some participants than for others.
+
+The absence of participant differences in the format effect should not be over-interpreted. With about `r round(mean(trials_per_sub))` trials per participant, a modest spread in individual effects would be hard to detect. The models also did not allow the effect to differ between objects, so whether some objects benefit more from being real than others, and whether object properties such as how they are handled explain that, remains open.
+
+The results from this pilot give me confidence in the sensitivity of this paradigm to proceed to its next neuroimaging phase where the "why" real objects are remembered better than pictures can be disentangled. With about 50% of real objects remembered and forgotten, brain activation for real objects that are remembered can be compared to those that are forgotten with ease. 
+
+## Limitations
+
+- **Sample.** The `r n_sub` participants were 17 to 26 years old, most of them 18 or 19, so the findings may not generalize to other ages.
+- **Unbalanced formats per object.** Every object was studied in both formats, but not equally often (`r min(per_object_fmt)` to `r max(per_object_fmt)` participants per object and format). The model compares formats within objects, so this imbalance does not bias the format effect, but it reduces precision for some objects.
+- **Recall coding.** Written responses were matched to objects by hand, and `r n_uncoded` responses matched no object. If real objects were named more precisely than pictures, coding could favour real objects.
+- **Removed trials.** `r round(100 * n_not_shown / n_planned, 1)`% of the planned trials were removed because the stimulus was not shown. These removals came from the apparatus, not from memory, so they are unlikely to bias the comparison, but they do leave some participants with fewer trials.
+- **What the model leaves out.** The model contains only format. Serial position, the run in which an object was studied and the order of recall all affect free recall, because formats were intermixed within runs, these should add noise rather than bias, but they are not modeled.
+
+## Significance
+
+Cognition evolved in a world dominated by objects, not pictures of objects. If key cognitive processes rely on opportunities for action, then an overreliance on pictorial representations may lead to underestimated effect sizes and an inadequate account of the cognitive system. These findings would also have implications for how children learn about objects: if real objects are remembered better, learning may be more effective when children have hands-on experience, especially with the growth of screen-based instruction. They may also inform how deep neural networks learn to represent objects. Networks trained on images learn objects purely from visual statistics, unlike humans, whose representations may be shaped by what actions an object affords.
+
+# References
+
+::: {#refs}
+:::
